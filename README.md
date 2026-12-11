@@ -6,11 +6,11 @@
 
 ## Zuno Audio
 
-Ce fork de Zuno 1.6.0 ajoute un gain réglable jusqu’à **+30 dB**, une normalisation qui remonte les titres faibles et un limiteur après le mixage qui réduit les crêtes sans modifier la balance stéréo.
+Ce fork de Zuno 1.6.0 ajoute un gain réglable jusqu’à **+30 dB**, une normalisation qui remonte les titres faibles et des changements de gain progressifs. Le code actuel utilise la sortie audio d’origine de Zuno.
 
 Le réglage se trouve dans **Settings → Playback → Output gain**. Il s’applique aux morceaux décodés par **Rust audio**. Lorsque le lecteur YouTube intégré prend le relais, Zuno l’indique à côté du réglage.
 
-[Télécharger Zuno Audio pour Windows x64](https://github.com/arsenevaslin12-png/zuno-audio/releases/tag/audio-v1.6.0)
+L’archive Windows de la [version audio-v1.6.0](https://github.com/arsenevaslin12-png/zuno-audio/releases/tag/audio-v1.6.0) contient encore le limiteur ajouté après le mixage.
 
 
 
