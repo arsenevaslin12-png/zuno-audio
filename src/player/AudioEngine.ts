@@ -1186,7 +1186,7 @@ export class AudioEngine {
   }
 
   private applyOutputVolume(): void {
-    if (this.rustTrackId) {
+    if (this.rustTrackId && playbackOwner === this) {
       void rustAudio.setVolume(this.volume, this.muted).catch((error: unknown) => {
         rustAudio.warn("AudioEngine rust volume failed", error);
       });

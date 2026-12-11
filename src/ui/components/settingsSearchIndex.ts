@@ -18,6 +18,7 @@ const ENTRIES: SettingsSearchEntry[] = [
   { tab: "appearance", category: "Appearance", title: "Toolbar", description: "Choose which controls appear in the title bar." },
   { tab: "appearance", category: "Appearance", title: "Onboarding", description: "Restart the first-run introduction." },
   { tab: "appearance", category: "Appearance", title: "Made for you", description: "Show personalized recommendations on Home." },
+  { tab: "playback", category: "Playback", title: "YouTube fallback", description: "Keep one playback engine or fall back to the YouTube player." },
   { tab: "playback", category: "Playback", title: "Output device", description: "Choose where Zuno sends audio." },
   { tab: "playback", category: "Playback", title: "Output gain", description: "Boost the volume of quiet tracks." },
   { tab: "playback", category: "Playback", title: "Normalize volume", description: "Play every track at a similar loudness." },

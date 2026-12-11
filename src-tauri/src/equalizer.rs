@@ -32,6 +32,7 @@ const BAND_Q: f32 = std::f32::consts::SQRT_2;
 /// Gains beyond this are not tone control any more, and the preamp cannot buy back the headroom.
 const MAX_GAIN_DB: f32 = 12.0;
 const MAX_NORMALIZATION_BOOST_DB: f32 = 6.0;
+const MAX_NORMALIZATION_CUT_DB: f32 = 12.0;
 const GAIN_RAMP_TIME_CONSTANT_SEC: f32 = 0.005;
 
 /**
@@ -97,7 +98,7 @@ static EQUALIZER: EqualizerState = EqualizerState {
 };
 
 /// Whether each track's loudness gain applies (#181). Toggling it retunes live sources too.
-static NORMALIZE: AtomicBool = AtomicBool::new(false);
+static NORMALIZE: AtomicBool = AtomicBool::new(true);
 static OUTPUT_GAIN_DB: AtomicU8 = AtomicU8::new(0);
 
 pub(crate) fn set_output_gain(db: u8) {
@@ -113,8 +114,48 @@ pub(crate) fn set_normalize(enabled: bool) {
 /// Levels tracks against YouTube's reference, with a bounded boost for quiet tracks.
 fn loudness_gain(loudness_db: Option<f32>) -> f32 {
     loudness_db.filter(|db| db.is_finite()).map_or(1.0, |db| {
-        10f32.powf(-db.max(-MAX_NORMALIZATION_BOOST_DB) / 20.0)
+        let correction = (-db).clamp(-MAX_NORMALIZATION_CUT_DB, MAX_NORMALIZATION_BOOST_DB);
+        10f32.powf(correction / 20.0)
     })
+}
+
+/// Estimates one fixed correction for an untagged file from up to three short PCM windows.
+pub(crate) fn measure_file_loudness(mut source: impl Source) -> Option<f32> {
+    const TARGET_RMS_DBFS: f32 = -18.0;
+    const SILENCE_RMS_DBFS: f32 = -48.0;
+    const MAX_WINDOW_SAMPLES: usize = 192_000;
+
+    let channels = usize::from(source.channels().get());
+    let window = (source.sample_rate().get() as usize / 2)
+        .saturating_mul(channels)
+        .clamp(1, MAX_WINDOW_SAMPLES);
+    let duration = source.total_duration().filter(|duration| duration.as_secs_f64() >= 3.0);
+    let mut levels = Vec::with_capacity(3);
+
+    for (index, fraction) in [0.2, 0.5, 0.8].into_iter().enumerate() {
+        if let Some(duration) = duration {
+            if source.try_seek(duration.mul_f64(fraction)).is_err() && index > 0 {
+                continue;
+            }
+        }
+
+        let mut energy = 0.0_f64;
+        let mut count = 0;
+        for sample in source.by_ref().take(window).filter(|sample| sample.is_finite()) {
+            energy += f64::from(sample).powi(2);
+            count += 1;
+        }
+        if count == 0 {
+            break;
+        }
+        let rms_dbfs = (10.0 * (energy / f64::from(count)).log10()) as f32;
+        if rms_dbfs > SILENCE_RMS_DBFS {
+            levels.push(rms_dbfs);
+        }
+    }
+
+    levels.sort_unstable_by(f32::total_cmp);
+    levels.get(levels.len() / 2).map(|level| level - TARGET_RMS_DBFS)
 }
 
 pub(crate) fn set_values(values: EqualizerValues) {
@@ -466,8 +507,26 @@ mod tests {
         assert!((loudness_gain(Some(6.0)) - 0.501).abs() < 0.001, "+6 dB loud halves amplitude");
         assert!((loudness_gain(Some(-4.0)) - 1.585).abs() < 0.001, "a quiet track is boosted");
         assert!((loudness_gain(Some(-20.0)) - 1.995).abs() < 0.001, "boost is capped at +6 dB");
+        assert!((loudness_gain(Some(30.0)) - 0.251).abs() < 0.001, "attenuation is capped at -12 dB");
         assert_eq!(loudness_gain(None), 1.0, "no measurement, no change");
         assert_eq!(loudness_gain(Some(f32::NAN)), 1.0);
+    }
+
+    #[test]
+    fn file_measurement_ignores_silence_and_uses_a_typical_window() {
+        use std::num::NonZero;
+
+        let channels = NonZero::new(1).unwrap();
+        let rate = NonZero::new(1_000).unwrap();
+        let silence = rodio::buffer::SamplesBuffer::new(channels, rate, vec![0.0; 5_000]);
+        assert_eq!(super::measure_file_loudness(silence), None);
+
+        let mut samples = vec![0.1; 5_000];
+        samples[1_000..1_500].fill(0.0);
+        samples[4_000..4_500].fill(0.8);
+        let source = rodio::buffer::SamplesBuffer::new(channels, rate, samples);
+        let louder_reference = super::measure_file_loudness(source).unwrap();
+        assert!((louder_reference - 16.06).abs() < 0.03);
     }
 
     #[test]

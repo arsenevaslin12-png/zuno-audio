@@ -7,11 +7,12 @@ import {
 } from "../../internal/durableLocalSetting";
 import { logInternalWarn } from "../../internal/logging";
 
-/** Plays every track at a similar loudness, from YouTube's own measurement (#181). Off by default. */
+/** Applies a fixed gain per track, based on a provider measurement or local PCM. */
 const STORAGE_KEY = "volume-normalization-enabled";
 const CHANGE_EVENT = "volume-normalization-change";
+const DEFAULT_ENABLED = true;
 
-const readEnabled = () => readLocalBooleanSetting(STORAGE_KEY, false);
+const readEnabled = () => readLocalBooleanSetting(STORAGE_KEY, DEFAULT_ENABLED);
 
 function subscribe(callback: () => void) {
   window.addEventListener(CHANGE_EVENT, callback);
@@ -22,22 +23,22 @@ function subscribe(callback: () => void) {
   };
 }
 
-function applyToEngine(): void {
-  invoke("native_audio_set_normalization", { enabled: readEnabled() }).catch((error: unknown) => {
+function applyToEngine(): Promise<void> {
+  return invoke<void>("native_audio_set_normalization", { enabled: readEnabled() }).catch((error: unknown) => {
     logInternalWarn("volume normalization apply failed", { error: String(error) });
   });
 }
 
 export function setVolumeNormalization(enabled: boolean): void {
   writeLocalBooleanSetting(STORAGE_KEY, enabled, CHANGE_EVENT);
-  applyToEngine();
+  void applyToEngine();
 }
 
 export async function hydrateVolumeNormalization(): Promise<void> {
-  await hydrateLocalBooleanSetting(STORAGE_KEY, false, CHANGE_EVENT);
-  applyToEngine();
+  await hydrateLocalBooleanSetting(STORAGE_KEY, DEFAULT_ENABLED, CHANGE_EVENT);
+  await applyToEngine();
 }
 
 export function useVolumeNormalization(): boolean {
-  return useSyncExternalStore(subscribe, readEnabled, () => false);
+  return useSyncExternalStore(subscribe, readEnabled, () => DEFAULT_ENABLED);
 }

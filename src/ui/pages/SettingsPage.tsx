@@ -172,7 +172,9 @@ import {
 import {
   AUDIO_ENGINE_MODES,
   setAudioEngineMode,
+  setYouTubeFallbackEnabled,
   useAudioEngineMode,
+  useYouTubeFallbackEnabled,
   type AudioEngineMode,
 } from "../settings/audioEngine";
 import {
@@ -290,7 +292,7 @@ function OutputGainSetting({ engineMode }: { engineMode: AudioEngineMode }) {
       description={
         youtubePlayback
           ? "This track uses the YouTube player. Gain and equaliser apply on Rust playback."
-          : "Boost quiet tracks in Rust audio. Higher gain makes the limiter work harder."
+          : "Adds gain in Rust audio. Extreme boost can distort peaks."
       }
     >
       {() => (
@@ -696,6 +698,7 @@ export function SettingsPage({
   const miniPlayerSkin = useMiniPlayerSkin();
   const sidebarMode = useSidebarMode();
   const audioEngineMode = useAudioEngineMode();
+  const youtubeFallback = useYouTubeFallbackEnabled();
   const youtubeScrobbling = useYouTubeScrobbling();
   const autoDownload = useAutoDownload();
   const musicVideoEnabled = useMusicVideoEnabled();
@@ -2232,6 +2235,14 @@ export function SettingsPage({
               Applies from the next track.
             </p>
 
+            <SettingToggle
+              title="YouTube fallback"
+              description="Use the YouTube player when Rust cannot play a stream."
+              checked={youtubeFallback}
+              onCheckedChange={setYouTubeFallbackEnabled}
+              disabled={audioEngineMode !== "rust"}
+            />
+
             <OutputDeviceSetting engineMode={audioEngineMode} />
             <OutputGainSetting engineMode={audioEngineMode} />
 
@@ -2257,8 +2268,8 @@ export function SettingsPage({
               title="Normalize volume"
               description={
                 audioEngineMode === "rust"
-                  ? "Turns louder tracks down and boosts quiet tracks by up to 6 dB."
-                  : "Needs the Rust audio engine. The YouTube player already levels volume on its own."
+                  ? "Sets a fixed gain for each track using its loudness measurement."
+                  : "Applies to tracks decoded by Rust audio."
               }
               checked={volumeNormalization}
               onCheckedChange={setVolumeNormalization}

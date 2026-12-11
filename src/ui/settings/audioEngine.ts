@@ -1,7 +1,10 @@
 import { useSyncExternalStore } from "react";
 import {
+  hydrateLocalBooleanSetting,
   hydrateLocalJsonSetting,
+  readLocalBooleanSetting,
   readLocalJsonSetting,
+  writeLocalBooleanSetting,
   writeLocalJsonSetting,
 } from "../../internal/durableLocalSetting";
 
@@ -37,6 +40,29 @@ const STORAGE_KEY = "audio-engine-mode";
 export const AUDIO_ENGINE_MODE_CHANGE_EVENT = "audio-engine-mode-change";
 const CHANGE_EVENT = AUDIO_ENGINE_MODE_CHANGE_EVENT;
 const DEFAULT_MODE: AudioEngineMode = "rust";
+const FALLBACK_KEY = "audio-engine-youtube-fallback";
+const FALLBACK_CHANGE_EVENT = "audio-engine-youtube-fallback-change";
+
+export function isYouTubeFallbackEnabled(): boolean {
+  return readLocalBooleanSetting(FALLBACK_KEY, true);
+}
+
+export function setYouTubeFallbackEnabled(enabled: boolean): void {
+  writeLocalBooleanSetting(FALLBACK_KEY, enabled, FALLBACK_CHANGE_EVENT);
+}
+
+function subscribeFallback(callback: () => void): () => void {
+  window.addEventListener(FALLBACK_CHANGE_EVENT, callback);
+  window.addEventListener("storage", callback);
+  return () => {
+    window.removeEventListener(FALLBACK_CHANGE_EVENT, callback);
+    window.removeEventListener("storage", callback);
+  };
+}
+
+export function useYouTubeFallbackEnabled(): boolean {
+  return useSyncExternalStore(subscribeFallback, isYouTubeFallbackEnabled, () => true);
+}
 
 export const AUDIO_ENGINE_MODES: ReadonlyArray<{
   value: AudioEngineMode;
@@ -46,7 +72,7 @@ export const AUDIO_ENGINE_MODES: ReadonlyArray<{
   {
     value: "rust",
     label: "Rust audio",
-    hint: "Decoded in the app. Lowest memory, gapless and crossfade, falls back if a track is refused.",
+    hint: "Decoded in the app, with gapless playback and crossfade.",
   },
   {
     value: "iframe",
@@ -123,7 +149,10 @@ export function setAudioEngineMode(mode: AudioEngineMode) {
 }
 
 export async function hydrateAudioEngineMode(): Promise<void> {
-  await hydrateLocalJsonSetting(STORAGE_KEY, isAudioEngineMode);
+  await Promise.all([
+    hydrateLocalJsonSetting(STORAGE_KEY, isAudioEngineMode),
+    hydrateLocalBooleanSetting(FALLBACK_KEY, true, FALLBACK_CHANGE_EVENT),
+  ]);
   cachedMode = null;
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }

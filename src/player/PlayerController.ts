@@ -19,7 +19,7 @@ import { AUTO_DOWNLOAD_PLAYS, usesAutoDownload } from "../ui/settings/autoDownlo
 import { isOnline } from "../internal/connectivity";
 import { findPlayableIndex } from "./playableIndex";
 import { hasPreloadDeck } from "./preloadDeck";
-import { getAudioEngineMode } from "../ui/settings/audioEngine";
+import { getAudioEngineMode, isYouTubeFallbackEnabled } from "../ui/settings/audioEngine";
 import { DiscordRpcService } from "./DiscordRPC";
 import { getInvokeErrorMessage } from "../internal/appSettings";
 import {
@@ -991,6 +991,7 @@ export class PlayerController {
        * so advancing skipped the whole queue (#188). Google's own player can't be refused that way.
        */
       const canUseIframe = this.audioEngine.usesRustAudio()
+        && isYouTubeFallbackEnabled()
         && !isTrackDownloaded(track.id)
         && this.streamDiedTrackId !== track.id;
       logInternalWarn(`PlayerController.prematureEnd retry failed, ${canUseIframe ? "using the YouTube player" : "advancing"}`, {
@@ -1414,7 +1415,9 @@ export class PlayerController {
        * and falling back for a *download* would stream the online copy of a track the user
        * saved on purpose.
        */
-      const canFallBackToIframe = this.audioEngine.usesRustAudio() && !isDownloaded;
+      const canFallBackToIframe = this.audioEngine.usesRustAudio()
+        && isYouTubeFallbackEnabled()
+        && !isDownloaded;
       /*
        * The mirror case: the embed is refused not because Google won't resolve the track but
        * because its owner disallows embedded playback at all (error 101/150) — a restriction

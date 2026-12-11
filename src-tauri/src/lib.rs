@@ -4392,6 +4392,7 @@ fn open_native_audio_reader(
                 reader: Box::new(audio::BufferReader::new(Arc::clone(&buffer))),
                 mime_type,
                 buffer: Some(buffer),
+                disk_path: None,
             })
         }
         NativeAudioSource::Offline { track_id, mime_type } => {
@@ -4402,6 +4403,7 @@ fn open_native_audio_reader(
                 mime_type: sniffed_mime(&mut file, mime_type, &track_id),
                 reader: Box::new(file),
                 buffer: None,
+                disk_path: Some(path),
             })
         }
         NativeAudioSource::File { path } => {
@@ -4421,6 +4423,7 @@ fn open_native_audio_reader(
                 mime_type: sniffed_mime(&mut file, declared, label),
                 reader: Box::new(file),
                 buffer: None,
+                disk_path: Some(path),
             })
         }
     }
@@ -4466,6 +4469,7 @@ struct NativeAudioReader {
     /// The declared codec, which is what decides *which* decoder gets the box.
     mime_type: String,
     buffer: Option<Arc<Mutex<MediaBuffer>>>,
+    disk_path: Option<PathBuf>,
 }
 
 
@@ -4491,11 +4495,20 @@ async fn native_audio_load(
     standby: Option<bool>,
     loudness_db: Option<f32>,
 ) -> Result<f64, CommandError> {
-    let NativeAudioReader { reader, mime_type, buffer } =
+    let NativeAudioReader { reader, mime_type, buffer, disk_path } =
         open_native_audio_reader(&app, &track_id, source, standby.unwrap_or(false))?;
     let started_at = Instant::now();
 
     let decoded = tauri::async_runtime::spawn_blocking(move || {
+        let loudness_db = loudness_db.filter(|db| db.is_finite()).or_else(|| {
+            let file = File::open(disk_path.as_ref()?).ok()?;
+            if opus_source::is_opus(&mime_type) {
+                let source = opus_source::OpusSource::new(Box::new(file), &mime_type).ok()?;
+                equalizer::measure_file_loudness(source)
+            } else {
+                equalizer::measure_file_loudness(rodio::Decoder::new(file).ok()?)
+            }
+        });
         /*
          * Opus goes to libopus, everything else to rodio.
          *
@@ -4584,24 +4597,13 @@ async fn native_audio_load(
     Ok(duration)
 }
 
-/**
- * Puts the equaliser and a limiter between a decoded stream and its deck.
- *
- * The limiter is not decoration. Ten bands boosted 12 dB is far more headroom than a normalised
- * track has, and without it the sum clips into distortion that sounds like a broken decoder
- * rather than like an equaliser set too high. rodio ships one, so this is a line.
- *
- * The duration is read *before* wrapping: it is what the caller reports back to the frontend,
- * and reading it through two adapters is one more place for it to go missing.
- */
+/// Applies the EQ and fixed loudness gain before playback. The mixer handles overloads.
 fn equalized<S>(source: S, loudness_db: Option<f32>) -> (audio::BoxedSource, Option<f64>)
 where
     S: rodio::Source + Send + 'static,
 {
-    use rodio::Source as _;
     let duration = source.total_duration().map(|value| value.as_secs_f64());
-    let shaped = equalizer::EqualizedSource::new(source, loudness_db)
-        .limit(rodio::source::LimitSettings::new());
+    let shaped = equalizer::EqualizedSource::new(source, loudness_db);
     (Box::new(shaped) as audio::BoxedSource, duration)
 }
 

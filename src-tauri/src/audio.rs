@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rodio::cpal::StreamError;
+use rodio::mixer::{Mixer, MixerSource};
 use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
 use rodio::{DeviceTrait, Player, Source};
 use serde::Serialize;
@@ -259,7 +260,7 @@ impl Source for Stretch {
 
 /// A deck's player, paused. Fresh per track: a reused one resamples at the previous track's
 /// rate until its first span ends, so 48 kHz Opus after a 44.1 kHz track played sharp (#72).
-fn paused_player(mixer: &rodio::mixer::Mixer) -> Player {
+fn paused_player(mixer: &Mixer) -> Player {
     let player = Player::connect_new(mixer);
     player.pause();
     player
@@ -850,16 +851,96 @@ fn stream_failure_reporter(
     }
 }
 
+const PEAK_KNEE: f32 = 0.88;
+const SAMPLE_PEAK_CEILING: f32 = 0.995;
+
+/// Shapes overloaded frames after both decks have been mixed. There is no gain history.
+struct PeakSafeMix {
+    mix: MixerSource,
+    frame: Vec<f32>,
+    channel: usize,
+}
+
+impl PeakSafeMix {
+    fn new(mix: MixerSource) -> Self {
+        Self {
+            frame: vec![0.0; usize::from(mix.channels().get())],
+            mix,
+            channel: 0,
+        }
+    }
+
+    fn fill_frame(&mut self) {
+        let mut peak: f32 = 0.0;
+        for sample in &mut self.frame {
+            // Keep the output alive when no decks are playing.
+            let input = self.mix.next().unwrap_or(0.0);
+            *sample = if input.is_finite() { input } else { 0.0 };
+            peak = peak.max(sample.abs());
+        }
+
+        if peak > PEAK_KNEE {
+            let excess = peak - PEAK_KNEE;
+            let headroom = SAMPLE_PEAK_CEILING - PEAK_KNEE;
+            let shaped_peak = PEAK_KNEE + headroom * (excess / (headroom + excess));
+            let gain = shaped_peak / peak;
+            // Keep all channels in the frame proportional to one another.
+            for sample in &mut self.frame {
+                *sample *= gain;
+            }
+        }
+    }
+}
+
+impl Iterator for PeakSafeMix {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.channel == 0 {
+            self.fill_frame();
+        }
+        let sample = self.frame[self.channel];
+        self.channel = (self.channel + 1) % self.frame.len();
+        Some(sample)
+    }
+}
+
+impl Source for PeakSafeMix {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        self.mix.channels()
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.mix.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+struct OutputStream {
+    _device: MixerDeviceSink,
+    mixer: Mixer,
+}
+
 /// Opens `id` with two fresh, paused decks on it. The stream reports its own death once, as
 /// `StreamFailed(generation)`.
 fn open_output(
     id: Option<&str>,
     commands: Sender<Command>,
     generation: u64,
-) -> Result<(MixerDeviceSink, [Deck; 2]), String> {
-    let stream = open_device_sink(id, stream_failure_reporter(commands, generation))?;
+) -> Result<(OutputStream, [Deck; 2]), String> {
+    let device = open_device_sink(id, stream_failure_reporter(commands, generation))?;
+    let (mixer, mix) =
+        rodio::mixer::mixer(device.config().channel_count(), device.config().sample_rate());
+    device.mixer().add(PeakSafeMix::new(mix));
     let deck = || Deck {
-        sink: paused_player(stream.mixer()),
+        sink: paused_player(&mixer),
         track_id: None,
         duration_sec: 0.0,
         health: None,
@@ -867,7 +948,7 @@ fn open_output(
         samples_per_sec: 1.0,
     };
     let decks = [deck(), deck()];
-    Ok((stream, decks))
+    Ok((OutputStream { _device: device, mixer }, decks))
 }
 
 fn find_output_device(id: &str) -> Option<rodio::Device> {
@@ -966,7 +1047,7 @@ struct Engine {
     app: AppHandle,
     /// Dropping this closes the output device, so it outlives every deck connected to it.
     /// `None` once it has died, until the next load reopens it.
-    stream: Option<MixerDeviceSink>,
+    stream: Option<OutputStream>,
     /// What to reopen, `None` for the OS default.
     device_id: Option<String>,
     /// Handed to each stream's error callback, the way back onto this thread.
@@ -1052,7 +1133,7 @@ impl Engine {
 
                 let deck = &mut self.decks[index];
                 // Replacing the player drops the old one, which stops it.
-                deck.sink = paused_player(stream.mixer());
+                deck.sink = paused_player(&stream.mixer);
                 deck.sink.set_volume(volume);
                 deck.sink.set_speed(self.pitch);
                 deck.clock = Clock::default();
@@ -1370,6 +1451,27 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipped_mix_does_not_change_the_next_frame() {
+        let channels = rodio::ChannelCount::new(2).unwrap();
+        let rate = rodio::SampleRate::new(48_000).unwrap();
+        let (mixer, mix) = rodio::mixer::mixer(channels, rate);
+        let mut output = PeakSafeMix::new(mix);
+        assert_eq!(output.by_ref().take(6).collect::<Vec<_>>(), vec![0.0; 6]);
+
+        for _ in 0..2 {
+            mixer.add(rodio::buffer::SamplesBuffer::new(
+                channels, rate, vec![1.6, -0.8, 0.2, -0.1],
+            ));
+        }
+        let left = output.next().unwrap();
+        let right = output.next().unwrap();
+        assert!(left > PEAK_KNEE && left <= SAMPLE_PEAK_CEILING);
+        assert!((right + left * 0.5).abs() < 1e-6);
+        assert_eq!(output.next(), Some(0.4));
+        assert_eq!(output.next(), Some(-0.2));
+    }
 
     #[test]
     fn stream_failure_is_reported_once_and_underruns_never() {
