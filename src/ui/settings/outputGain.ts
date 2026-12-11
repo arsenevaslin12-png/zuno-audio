@@ -4,7 +4,7 @@ import { getAppSetting, getInvokeErrorMessage } from "../../internal/appSettings
 import { readLocalJsonSetting, writeLocalJsonSetting } from "../../internal/durableLocalSetting";
 import { logInternalWarn } from "../../internal/logging";
 
-export const MAX_OUTPUT_GAIN_DB = 30;
+export const MAX_OUTPUT_GAIN_DB = 60;
 const KEY = "output-gain-db-v1";
 const CHANGE_EVENT = "output-gain-change";
 
