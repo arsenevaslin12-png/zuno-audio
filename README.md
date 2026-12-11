@@ -10,7 +10,7 @@ Ce fork de Zuno 1.6.0 ajoute un gain réglable jusqu’à **+60 dB**, une normal
 
 Le réglage se trouve dans **Settings → Playback → Output gain**. Il s’applique aux morceaux décodés par **Rust audio**. Lorsque le lecteur YouTube intégré prend le relais, Zuno l’indique à côté du réglage.
 
-[Télécharger le correctif Windows x64, avec un gain jusqu’à +30 dB](https://github.com/arsenevaslin12-png/zuno-audio/releases/tag/audio-v1.6.0-r2). La compilation de la version jusqu’à +60 dB est en cours.
+[Télécharger le correctif Windows x64, avec un gain jusqu’à +60 dB](https://github.com/arsenevaslin12-png/zuno-audio/releases/tag/audio-v1.6.0-r3).
 
 
 
