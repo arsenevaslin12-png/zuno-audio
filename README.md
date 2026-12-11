@@ -6,7 +6,7 @@
 
 ## Zuno Audio
 
-Ce fork de Zuno 1.6.0 ajoute un gain réglable jusqu’à **+30 dB**, une normalisation qui remonte les titres faibles et des changements de gain progressifs. Le code actuel utilise la sortie audio d’origine de Zuno.
+Ce fork de Zuno 1.6.0 ajoute un gain réglable jusqu’à **+60 dB**, une normalisation qui remonte les titres faibles et des changements de gain progressifs. Le code actuel utilise la sortie audio d’origine de Zuno.
 
 Le réglage se trouve dans **Settings → Playback → Output gain**. Il s’applique aux morceaux décodés par **Rust audio**. Lorsque le lecteur YouTube intégré prend le relais, Zuno l’indique à côté du réglage.
 
