@@ -23,7 +23,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rodio::cpal::StreamError;
-use rodio::mixer::{Mixer, MixerSource};
 use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
 use rodio::{DeviceTrait, Player, Source};
 use serde::Serialize;
@@ -260,7 +259,7 @@ impl Source for Stretch {
 
 /// A deck's player, paused. Fresh per track: a reused one resamples at the previous track's
 /// rate until its first span ends, so 48 kHz Opus after a 44.1 kHz track played sharp (#72).
-fn paused_player(mixer: &Mixer) -> Player {
+fn paused_player(mixer: &rodio::mixer::Mixer) -> Player {
     let player = Player::connect_new(mixer);
     player.pause();
     player
@@ -851,94 +850,16 @@ fn stream_failure_reporter(
     }
 }
 
-/// Peak ceiling for the mixed signal, just under -0.5 dBFS.
-const MASTER_PEAK_CEILING: f32 = 0.944;
-const MASTER_PEAK_RELEASE_SECONDS: f32 = 0.050;
-
-/// Guards against peaks formed by overlapping decks and time stretching.
-struct MasterLimiter {
-    mix: MixerSource,
-    frame: Vec<f32>,
-    channel: usize,
-    gain: f32,
-    release: f32,
-}
-
-impl MasterLimiter {
-    fn new(mix: MixerSource) -> Self {
-        let channels = usize::from(mix.channels().get());
-        let sample_rate = mix.sample_rate().get() as f32;
-        Self {
-            mix,
-            frame: vec![0.0; channels],
-            channel: 0,
-            gain: 1.0,
-            release: 1.0 - (-1.0 / (sample_rate * MASTER_PEAK_RELEASE_SECONDS)).exp(),
-        }
-    }
-}
-
-impl Iterator for MasterLimiter {
-    type Item = f32;
-
-    fn next(&mut self) -> Option<f32> {
-        if self.channel == 0 {
-            let mut peak: f32 = 0.0;
-            for sample in &mut self.frame {
-                // An empty mixer can receive new decks later. Keep the output alive with silence.
-                let input = self.mix.next().unwrap_or(0.0);
-                *sample = if input.is_finite() { input } else { 0.0 };
-                peak = peak.max(sample.abs());
-            }
-
-            // One gain per frame keeps the stereo balance while catching the first overshoot.
-            let ceiling_gain = MASTER_PEAK_CEILING / peak.max(MASTER_PEAK_CEILING);
-            let recovered = self.gain + self.release * (1.0 - self.gain);
-            self.gain = ceiling_gain.min(recovered);
-        }
-
-        let sample = self.frame[self.channel] * self.gain;
-        self.channel = (self.channel + 1) % self.frame.len();
-        Some(sample)
-    }
-}
-
-impl Source for MasterLimiter {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-
-    fn channels(&self) -> rodio::ChannelCount {
-        self.mix.channels()
-    }
-
-    fn sample_rate(&self) -> rodio::SampleRate {
-        self.mix.sample_rate()
-    }
-
-    fn total_duration(&self) -> Option<Duration> {
-        None
-    }
-}
-
-struct OutputStream {
-    _device: MixerDeviceSink,
-    mixer: Mixer,
-}
-
 /// Opens `id` with two fresh, paused decks on it. The stream reports its own death once, as
 /// `StreamFailed(generation)`.
 fn open_output(
     id: Option<&str>,
     commands: Sender<Command>,
     generation: u64,
-) -> Result<(OutputStream, [Deck; 2]), String> {
-    let device = open_device_sink(id, stream_failure_reporter(commands, generation))?;
-    let (mixer, mix) =
-        rodio::mixer::mixer(device.config().channel_count(), device.config().sample_rate());
-    device.mixer().add(MasterLimiter::new(mix));
+) -> Result<(MixerDeviceSink, [Deck; 2]), String> {
+    let stream = open_device_sink(id, stream_failure_reporter(commands, generation))?;
     let deck = || Deck {
-        sink: paused_player(&mixer),
+        sink: paused_player(stream.mixer()),
         track_id: None,
         duration_sec: 0.0,
         health: None,
@@ -946,7 +867,7 @@ fn open_output(
         samples_per_sec: 1.0,
     };
     let decks = [deck(), deck()];
-    Ok((OutputStream { _device: device, mixer }, decks))
+    Ok((stream, decks))
 }
 
 fn find_output_device(id: &str) -> Option<rodio::Device> {
@@ -1045,7 +966,7 @@ struct Engine {
     app: AppHandle,
     /// Dropping this closes the output device, so it outlives every deck connected to it.
     /// `None` once it has died, until the next load reopens it.
-    stream: Option<OutputStream>,
+    stream: Option<MixerDeviceSink>,
     /// What to reopen, `None` for the OS default.
     device_id: Option<String>,
     /// Handed to each stream's error callback, the way back onto this thread.
@@ -1131,7 +1052,7 @@ impl Engine {
 
                 let deck = &mut self.decks[index];
                 // Replacing the player drops the old one, which stops it.
-                deck.sink = paused_player(&stream.mixer);
+                deck.sink = paused_player(stream.mixer());
                 deck.sink.set_volume(volume);
                 deck.sink.set_speed(self.pitch);
                 deck.clock = Clock::default();
@@ -1449,41 +1370,6 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn master_limiter_keeps_the_mix_attached_and_leaves_quiet_frames_intact() {
-        let channels = rodio::ChannelCount::new(2).unwrap();
-        let rate = rodio::SampleRate::new(48_000).unwrap();
-        let (mixer, mix) = rodio::mixer::mixer(channels, rate);
-        let mut output = MasterLimiter::new(mix);
-
-        assert_eq!(output.by_ref().take(6).collect::<Vec<_>>(), vec![0.0; 6]);
-        mixer.add(rodio::buffer::SamplesBuffer::new(channels, rate, vec![0.6, -0.3]));
-        assert_eq!(output.next(), Some(0.6));
-        assert_eq!(output.next(), Some(-0.3));
-        assert_eq!(output.next(), Some(0.0));
-    }
-
-    #[test]
-    fn master_limiter_catches_the_first_overlapping_peak_in_both_channels() {
-        let channels = rodio::ChannelCount::new(2).unwrap();
-        let rate = rodio::SampleRate::new(48_000).unwrap();
-        let (mixer, mix) = rodio::mixer::mixer(channels, rate);
-        let mut output = MasterLimiter::new(mix);
-        for _ in 0..2 {
-            mixer.add(rodio::buffer::SamplesBuffer::new(channels, rate, vec![0.8, -0.4]));
-        }
-        let left = output.next().unwrap();
-        let right = output.next().unwrap();
-        assert!((left - MASTER_PEAK_CEILING).abs() < 1e-6);
-        assert!((right + left * 0.5).abs() < 1e-6);
-
-        mixer.add(rodio::buffer::SamplesBuffer::new(channels, rate, vec![0.4; 4_800]));
-        let first = output.next().unwrap();
-        let last = output.nth(4_798).unwrap();
-        assert!(first < 0.3 && last > 0.32 && last < 0.4);
-    }
-
 
     #[test]
     fn stream_failure_is_reported_once_and_underruns_never() {
