@@ -101,7 +101,7 @@ static NORMALIZE: AtomicBool = AtomicBool::new(false);
 static OUTPUT_GAIN_DB: AtomicU8 = AtomicU8::new(0);
 
 pub(crate) fn set_output_gain(db: u8) {
-    OUTPUT_GAIN_DB.store(db.min(30), Ordering::Release);
+    OUTPUT_GAIN_DB.store(db.min(60), Ordering::Release);
     EQUALIZER.generation.fetch_add(1, Ordering::Release);
 }
 
