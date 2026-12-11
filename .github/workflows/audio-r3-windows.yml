@@ -1,0 +1,64 @@
+name: Correctif audio Windows
+on:
+  push:
+    branches:
+      - build/audio-v1.6.0-r3
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dc560aae4945a2167df994a2f4832509705dd071
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: rustup default stable-x86_64-pc-windows-msvc
+      - run: npm ci
+      - run: npm run verify
+      - run: npm run tauri build -- --no-bundle -- --locked
+      - name: Tester le moteur Rust
+        run: cargo test --release --locked --lib --features tauri/custom-protocol
+        working-directory: src-tauri
+      - name: Préparer l’archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path package | Out-Null
+          Copy-Item src-tauri/target/release/zuno.exe package/zuno.exe
+          Copy-Item LICENSE package/LICENSE.txt
+          Copy-Item README.md package/README.md
+          Compress-Archive -Path package/* -DestinationPath Zuno-Audio-1.6.0-r3-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zuno-audio-windows-r3
+          path: Zuno-Audio-1.6.0-r3-Windows-x64.zip
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zuno-audio-windows-r3
+      - name: Publier le correctif
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          gh release create audio-v1.6.0-r3 Zuno-Audio-1.6.0-r3-Windows-x64.zip \
+            --target 'dc560aae4945a2167df994a2f4832509705dd071' \
+            --title 'Zuno Audio 1.6.0-r3' \
+            --notes 'Retrait du limiteur ajouté après le mixage. Gain Rust réglable jusqu’à +60 dB.'
