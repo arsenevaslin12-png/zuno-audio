@@ -90,6 +90,10 @@ const audioEngines = new Set<AudioEngine>();
 let playbackClaimId = 0;
 let playbackOwner: AudioEngine | null = null;
 
+export function isYouTubePlayback(): boolean {
+  return playbackOwner?.isUsingYouTubePlayer() ?? false;
+}
+
 /*
  * Switching to native has to *free* the decks, not merely stop routing to them.
  *
@@ -313,6 +317,11 @@ export class AudioEngine {
 
   usesRustAudio(): boolean {
     return this.useRustAudio;
+  }
+
+  isUsingYouTubePlayer(): boolean {
+    return this.currentVideoId !== null && this.player !== null
+      && this.rustTrackId === null && this.audio === null;
   }
 
   async loadTrack(

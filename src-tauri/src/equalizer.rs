@@ -10,7 +10,7 @@
  * one — so a source reads shared state rather than capturing gains when it was built.
  */
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -31,6 +31,8 @@ const BAND_Q: f32 = std::f32::consts::SQRT_2;
 
 /// Gains beyond this are not tone control any more, and the preamp cannot buy back the headroom.
 const MAX_GAIN_DB: f32 = 12.0;
+const MAX_NORMALIZATION_BOOST_DB: f32 = 6.0;
+const GAIN_RAMP_TIME_CONSTANT_SEC: f32 = 0.005;
 
 /**
  * Below this magnitude a sample is closer to silence than to signal — and closer to a
@@ -96,21 +98,23 @@ static EQUALIZER: EqualizerState = EqualizerState {
 
 /// Whether each track's loudness gain applies (#181). Toggling it retunes live sources too.
 static NORMALIZE: AtomicBool = AtomicBool::new(false);
+static OUTPUT_GAIN_DB: AtomicU8 = AtomicU8::new(0);
+
+pub(crate) fn set_output_gain(db: u8) {
+    OUTPUT_GAIN_DB.store(db.min(30), Ordering::Release);
+    EQUALIZER.generation.fetch_add(1, Ordering::Release);
+}
 
 pub(crate) fn set_normalize(enabled: bool) {
     NORMALIZE.store(enabled, Ordering::Release);
     EQUALIZER.generation.fetch_add(1, Ordering::Release);
 }
 
-/**
- * The gain that brings a track to YouTube's loudness reference: `loudness_db` above it is turned
- * down, quieter tracks are left alone.
- *
- * ponytail: attenuation only, as YouTube's own player does. Boosting quiet tracks would lean on
- * the limiter and pump; add a capped boost if quiet tracks turn out to matter.
- */
+/// Levels tracks against YouTube's reference, with a bounded boost for quiet tracks.
 fn loudness_gain(loudness_db: Option<f32>) -> f32 {
-    loudness_db.filter(|db| db.is_finite()).map_or(1.0, |db| 10f32.powf(-db.max(0.0) / 20.0))
+    loudness_db.filter(|db| db.is_finite()).map_or(1.0, |db| {
+        10f32.powf(-db.max(-MAX_NORMALIZATION_BOOST_DB) / 20.0)
+    })
 }
 
 pub(crate) fn set_values(values: EqualizerValues) {
@@ -219,8 +223,10 @@ pub(crate) struct EqualizedSource<S> {
     /// stream filters left against right and produces a mess.
     filters: Vec<[Biquad; BAND_COUNT]>,
     channel_index: usize,
-    /// The preamp times the loudness gain while normalisation is on.
+    /// Combined preamp, output boost and optional loudness normalization.
     gain: f32,
+    target_gain: f32,
+    gain_smoothing: f32,
     loudness_gain: f32,
     bypass: bool,
     generation: u64,
@@ -236,6 +242,8 @@ impl<S: Source> EqualizedSource<S> {
             filters: vec![[Biquad::PASSTHROUGH; BAND_COUNT]; channels.max(1)],
             channel_index: 0,
             gain: 1.0,
+            target_gain: 1.0,
+            gain_smoothing: 1.0 - (-1.0 / (sample_rate * GAIN_RAMP_TIME_CONSTANT_SEC)).exp(),
             loudness_gain: loudness_gain(loudness_db),
             bypass: true,
             // Not the live generation: starting one behind forces the first sample to load
@@ -243,6 +251,7 @@ impl<S: Source> EqualizedSource<S> {
             generation: u64::MAX,
         };
         source.reload();
+        source.gain = source.target_gain;
         source
     }
 
@@ -250,7 +259,8 @@ impl<S: Source> EqualizedSource<S> {
         self.generation = EQUALIZER.generation.load(Ordering::Acquire);
         let values = values();
         let normalize = if NORMALIZE.load(Ordering::Acquire) { self.loudness_gain } else { 1.0 };
-        self.gain = 10f32.powf(values.preamp_db / 20.0) * normalize;
+        let output_db = f32::from(OUTPUT_GAIN_DB.load(Ordering::Acquire));
+        self.target_gain = 10f32.powf((values.preamp_db + output_db) / 20.0) * normalize;
         self.bypass = values.is_flat();
         if self.bypass {
             return;
@@ -277,6 +287,15 @@ impl<S: Source> Iterator for EqualizedSource<S> {
         // Counted while bypassed too, or turning the EQ on mid-track filters left as right.
         let channel = self.channel_index;
         self.channel_index = (self.channel_index + 1) % self.filters.len();
+        // Keep the gain identical across channels in each frame.
+        if channel == 0 && self.gain != self.target_gain {
+            let difference = self.target_gain - self.gain;
+            self.gain = if difference.abs() < 1e-5 {
+                self.target_gain
+            } else {
+                self.gain + self.gain_smoothing * difference
+            };
+        }
         if self.bypass {
             return Some(sample * self.gain);
         }
@@ -336,6 +355,26 @@ impl<S: Source> Source for EqualizedSource<S> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gain_ramps_over_stereo_frames() {
+        use std::num::NonZero;
+
+        let audio = rodio::buffer::SamplesBuffer::new(
+            NonZero::new(2).unwrap(),
+            NonZero::new(48_000).unwrap(),
+            vec![0.1; 9_600],
+        );
+        let mut source = super::EqualizedSource::new(audio, None);
+        source.target_gain = 2.0;
+
+        let first = source.next().unwrap();
+        assert!(first > 0.1 && first < 0.102, "first frame should only begin the ramp");
+        assert_eq!(source.next(), Some(first), "stereo channels share one gain");
+        let later = source.nth(1_439).unwrap();
+        assert!(later > 0.19 && later < 0.2, "gain should be near target after 15 ms");
+        assert!((source.last().unwrap() - 0.2).abs() < 1e-5);
+    }
+
     use super::{
         flush_denormal, loudness_gain, Biquad, EqualizerValues, BAND_COUNT, BAND_HZ, MAX_GAIN_DB,
     };
@@ -425,7 +464,8 @@ mod tests {
     #[test]
     fn loudness_above_the_reference_is_turned_down_and_below_it_left_alone() {
         assert!((loudness_gain(Some(6.0)) - 0.501).abs() < 0.001, "+6 dB loud halves amplitude");
-        assert_eq!(loudness_gain(Some(-4.0)), 1.0, "a quiet track is never boosted");
+        assert!((loudness_gain(Some(-4.0)) - 1.585).abs() < 0.001, "a quiet track is boosted");
+        assert!((loudness_gain(Some(-20.0)) - 1.995).abs() < 0.001, "boost is capped at +6 dB");
         assert_eq!(loudness_gain(None), 1.0, "no measurement, no change");
         assert_eq!(loudness_gain(Some(f32::NAN)), 1.0);
     }

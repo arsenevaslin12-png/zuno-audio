@@ -4612,6 +4612,11 @@ fn native_audio_set_normalization(enabled: bool) {
     equalizer::set_normalize(enabled);
 }
 
+#[tauri::command]
+fn native_audio_set_output_gain(db: u8) {
+    equalizer::set_output_gain(db);
+}
+
 /// The ten band gains and the preamp, in dB. Applies to whatever is playing, immediately.
 #[tauri::command(async)]
 fn native_audio_set_equalizer(preamp_db: f32, bands_db: Vec<f32>) -> Result<(), CommandError> {
@@ -5125,6 +5130,7 @@ pub fn run() {
             native_audio_queue_next,
             native_audio_set_equalizer,
             native_audio_set_normalization,
+            native_audio_set_output_gain,
             native_audio_list_output_devices,
             native_audio_set_output_device,
             media_server_release,

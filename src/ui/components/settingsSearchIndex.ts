@@ -19,6 +19,7 @@ const ENTRIES: SettingsSearchEntry[] = [
   { tab: "appearance", category: "Appearance", title: "Onboarding", description: "Restart the first-run introduction." },
   { tab: "appearance", category: "Appearance", title: "Made for you", description: "Show personalized recommendations on Home." },
   { tab: "playback", category: "Playback", title: "Output device", description: "Choose where Zuno sends audio." },
+  { tab: "playback", category: "Playback", title: "Output gain", description: "Boost the volume of quiet tracks." },
   { tab: "playback", category: "Playback", title: "Normalize volume", description: "Play every track at a similar loudness." },
   { tab: "playback", category: "Playback", title: "Equalizer", description: "Adjust audio frequencies and presets." },
   { tab: "playback", category: "Playback", title: "Gapless playback", description: "Remove silence between tracks." },

@@ -12,6 +12,8 @@ import { RangeSlider } from "@/components/motion/range-slider";
 import { NewBadge } from "../components/NewBadge";
 import { setEqualizerEnabled, useEqualizerEnabled } from "../settings/equalizer";
 import { EqualizerPanel } from "../components/Equalizer";
+import { useYouTubePlayback } from "../../player/playerStore";
+import { MAX_OUTPUT_GAIN_DB, setOutputGain, useOutputGain } from "../settings/outputGain";
 import {
   MAX_CROSSFADE_SEC,
   setCrossfadeSec,
@@ -277,6 +279,44 @@ function formatSessionAge(confirmedAt: number | null): string {
 const SETTINGS_FIELD =
   "min-w-0 rounded-lg bg-background px-2.5 py-1.5 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-inset focus:ring-ring/60";
 
+function OutputGainSetting({ engineMode }: { engineMode: AudioEngineMode }) {
+  const gain = useOutputGain();
+  const youtubePlayback = useYouTubePlayback();
+  const enabled = engineMode === "rust";
+
+  return (
+    <SettingRow
+      title="Output gain"
+      description={
+        youtubePlayback
+          ? "This track uses the YouTube player. Gain and equaliser apply on Rust playback."
+          : "Boost quiet tracks in Rust audio. Higher gain makes the limiter work harder."
+      }
+    >
+      {() => (
+        <Select
+          className="w-28"
+          value={String(gain)}
+          onValueChange={(value) => setOutputGain(Number(value))}
+          disabled={!enabled}
+        >
+          <SelectTrigger>
+            <span className="sr-only">Output gain</span>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {Array.from({ length: MAX_OUTPUT_GAIN_DB + 1 }, (_, db) => (
+              <SelectItem key={db} value={String(db)}>
+                {db === 0 ? "0 dB" : `+${db} dB`}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+    </SettingRow>
+  );
+}
+
 /** The equaliser card. The switch is a bypass: off dims the curve but leaves it editable. */
 function EqualizerSettings({ engineMode }: { engineMode: AudioEngineMode }) {
   const enabled = useEqualizerEnabled();
@@ -291,7 +331,7 @@ function EqualizerSettings({ engineMode }: { engineMode: AudioEngineMode }) {
         icon={<EqualizerIcon size={18} aria-hidden="true" />}
         description={
           available
-            ? "Ten bands, shaped live on the track that is playing."
+            ? "Ten bands for tracks played through Rust."
             : "Needs the Rust playback method."
         }
         status={
@@ -2193,6 +2233,7 @@ export function SettingsPage({
             </p>
 
             <OutputDeviceSetting engineMode={audioEngineMode} />
+            <OutputGainSetting engineMode={audioEngineMode} />
 
             <SettingToggle
               title="Add plays to YouTube Music history"
@@ -2216,7 +2257,7 @@ export function SettingsPage({
               title="Normalize volume"
               description={
                 audioEngineMode === "rust"
-                  ? "Turns loud tracks down to YouTube's reference level, so a playlist plays at one volume."
+                  ? "Turns louder tracks down and boosts quiet tracks by up to 6 dB."
                   : "Needs the Rust audio engine. The YouTube player already levels volume on its own."
               }
               checked={volumeNormalization}

@@ -1,4 +1,5 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
+import { isYouTubePlayback } from "./AudioEngine";
 import { YouTubeMusicDataSource } from "../datasource/youtube/YouTubeMusicDataSource";
 import { LibraryController, type LibraryState } from "./LibraryController";
 import { PlayerController, type PlayerSession, type PlayerState } from "./PlayerController";
@@ -197,6 +198,10 @@ const subscribeToLibrary = (listener: () => void) => libraryController.subscribe
 const getPlayerState = () => tabManager.getActiveState();
 const getPlayerSession = () => tabManager.getActiveSession();
 const getLibraryState = () => libraryController.getState();
+
+export function useYouTubePlayback(): boolean {
+  return useSyncExternalStore(subscribeToPlayer, isYouTubePlayback, () => false);
+}
 
 /** Re-exported so selector call sites need one import, not two. */
 export { shallowEqual } from "../internal/shallowEqual";
